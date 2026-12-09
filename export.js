@@ -1,86 +1,87 @@
+// Paste this entire script into the console on an open ChatGPT conversation.
 (async () => {
-    const id = "6aee1996-065c-83ed-b9d4-000fc1d5ad7d";
+    const match = location.pathname.match(/(?:^|\/)c\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\/|$)/i);
+    if (location.hostname !== "chatgpt.com" || !match) {
+        throw new Error("Open a conversation at chatgpt.com/c/... before running this script.");
+    }
+    const id = match[1];
 
-    // Obtain the current session token
-    const session = await fetch("/api/auth/session")
-        .then(r => r.json());
+    const sessionResponse = await fetch("/api/auth/session");
+    if (!sessionResponse.ok) {
+        throw new Error(`Could not read the ChatGPT session (HTTP ${sessionResponse.status}).`);
+    }
+    const session = await sessionResponse.json();
+    if (!session?.accessToken) {
+        throw new Error("No authenticated ChatGPT session found. Sign in and try again.");
+    }
 
-    if (!session.accessToken)
-        throw new Error("No authenticated session");
-
-    // Retrieve the conversation
-    const response = await fetch(
-        `/backend-api/conversation/${id}`,
-        {
-            headers: {
-                Authorization: `Bearer ${session.accessToken}`
-            }
-        }
-    );
-
-    if (!response.ok)
-        throw new Error(`HTTP ${response.status}`);
-
+    const response = await fetch(`/backend-api/conversation/${id}`, {
+        headers: { Authorization: `Bearer ${session.accessToken}` }
+    });
+    if (!response.ok) {
+        throw new Error(`Could not load the conversation (HTTP ${response.status}).`);
+    }
     const conversation = await response.json();
+    if (!conversation?.mapping || typeof conversation.mapping !== "object" ||
+        !conversation.current_node || !conversation.mapping[conversation.current_node]) {
+        throw new Error("Unexpected conversation data. ChatGPT may have changed its API.");
+    }
+
     const messages = [];
-
-    // Traverse the active branch
+    const visited = new Set();
     let node = conversation.current_node;
-
     while (node) {
+        if (visited.has(node) || !conversation.mapping[node]) {
+            throw new Error("Incomplete or cyclic conversation data.");
+        }
+        visited.add(node);
         const entry = conversation.mapping[node];
-        if (!entry) break;
         if (entry.message) messages.push(entry.message);
         node = entry.parent;
     }
-
     messages.reverse();
 
-    // Convert visible messages to Markdown
     const markdown = messages
-        .filter(m =>
-            ["user", "assistant"].includes(m.author?.role) &&
-            (!m.recipient || m.recipient === "all") &&
-            !m.metadata?.is_visually_hidden_from_conversation &&
-            ["text", "multimodal_text"].includes(
-                m.content?.content_type
-            )
+        .filter(message =>
+            ["user", "assistant"].includes(message.author?.role) &&
+            (!message.recipient || message.recipient === "all") &&
+            !message.metadata?.is_visually_hidden_from_conversation &&
+            ["text", "multimodal_text"].includes(message.content?.content_type)
         )
-        .map(m => {
-            const role = m.author.role === "user"
-                ? "User"
-                : "Assistant";
-
-            const text = (m.content?.parts || [])
-                .map(p => typeof p === "string"
-                    ? p
-                    : `[Attachment: ${p.content_type || "unknown"}]`
-                )
+        .map(message => {
+            const role = message.author.role === "user" ? "User" : "Assistant";
+            const body = (message.content.parts || [])
+                .map(part => typeof part === "string"
+                    ? part
+                    : `[Attachment: ${part?.content_type || "unknown"}]`)
                 .join("\n");
-
-            return `## ${role}\n\n${text}`;
+            return `## ${role}\n\n${body}`;
         })
         .join("\n\n---\n\n");
 
-    const title = conversation.title || id;
-    const output = `# ${title}\n\n${markdown}\n`;
+    const title = typeof conversation.title === "string"
+        ? conversation.title.replace(/\s+/g, " ").trim() || id
+        : id;
+    const heading = title.replace(/([\\`*_{}\[\]<>()#+.!|])/g, "\\$1");
+    const output = `# ${heading}\n\n${markdown}${markdown ? "\n" : ""}`;
+    const filename = (title.replace(/[<>:"/\\|?*\x00-\x1F]/g, "_")
+        .replace(/[. ]+$/g, "").slice(0, 120) || id) + ".md";
 
-    // Download the Markdown file
-    const blob = new Blob([output], {
+    const url = URL.createObjectURL(new Blob([output], {
         type: "text/markdown;charset=utf-8"
-    });
-
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-
-    a.href = url;
-    a.download = title.replace(/[<>:"/\\|?*\x00-\x1F]/g, "_") + ".md";
-
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-
+    }));
+    try {
+        const link = document.createElement("a");
+        link.href = url;
+        link.download = filename;
+        document.body.appendChild(link);
+        try {
+            link.click();
+        } finally {
+            link.remove();
+        }
+    } finally {
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
     console.log(`Exported: ${title}`);
 })();

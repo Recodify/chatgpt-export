@@ -1,98 +1,51 @@
 # ChatGPT Conversation Exporter
 
-A lightweight, dependency-free JavaScript utility for exporting individual ChatGPT conversations to Markdown directly from your browser.
-
-Unlike ChatGPT's built-in data export, this script allows you to export a single conversation without downloading your entire account history or creating a publicly accessible share link.
-
-## Features
-
-- Export any conversation accessible to your authenticated ChatGPT account.
-- Preserve original message content and Markdown formatting.
-- Retrieve the entire active conversation branch.
-- Preserve chronological message order.
-- Clearly distinguish user and assistant messages.
-- Exclude system messages, hidden context, internal reasoning and tool calls.
-- Automatically name the downloaded file using the conversation title.
-- No browser extensions, dependencies or third-party services.
+Export one ChatGPT conversation branch as a Markdown file from your browser console. The script has no dependencies, build step, or account configuration.
 
 ## Usage
 
-1. Log in to [chatgpt.com](https://chatgpt.com).
-2. Navigate to the conversation you wish to export.
-3. Copy the conversation ID from the URL.
+1. Sign in at [chatgpt.com](https://chatgpt.com) and open the conversation you want to export. Its URL should contain `/c/<conversation-id>`.
+2. Open [export.js](export.js), copy the entire file, and paste it into the browser developer tools Console on that conversation page.
+3. Press Enter. Your browser downloads a Markdown file named after the conversation.
 
-   ```
-   https://chatgpt.com/c/6aee1996-065c-83ed-b9d4-000fc1d5ad7d
-   ```
+Some browsers warn when pasting into the developer console. Read the script before allowing a paste. Run it only on a conversation you are authorized to access.
 
-4. Open the export script and update the `id` constant with your conversation ID.
-5. Open your browser's developer tools (`F12`).
-6. Select the **Console** tab.
-7. Paste the script into the console and press Enter.
+## What is exported
 
-The conversation will automatically download as a `.md` file.
+The file contains the title and the user and assistant text from the currently selected branch, in chronological order. Edited prompts and regenerated answers create alternative branches; this script follows the branch selected by ChatGPT's `current_node`. It omits system messages, tool messages, hidden messages, and assistant messages directed to tools. Images and other non-text parts appear as attachment placeholders.
 
-## Example output
+Example:
 
 ```markdown
-# Conversation Title
+# Weekend plans
 
 ## User
 
-Original user message.
+Any ideas for Saturday?
 
 ---
 
 ## Assistant
 
-Original assistant response.
-
----
-
-## User
-
-Follow-up message.
+Try a walk and a museum.
 ```
 
-## How it works
+## Privacy and compatibility
 
-The script uses the existing authenticated browser session to retrieve conversation data from ChatGPT's internal API.
+The script calls ChatGPT's session and conversation endpoints using your existing signed-in browser session. It does not send data to a third-party service. The resulting Markdown file can contain private information; review it before sharing or committing it to a repository.
 
-ChatGPT stores conversations as a tree rather than a linear sequence of messages. This accommodates edited prompts, regenerated responses and alternative conversation branches.
+The endpoints and response format are undocumented and may change. The exporter currently expects a conversation URL at `chatgpt.com` containing a UUID after `/c/`. It exports text, not the full ChatGPT interface; citations, complex content, and attachments may not reproduce faithfully. If ChatGPT changes its API, the script may need an update.
 
-The exporter traverses the tree backwards from the current node, following parent references. It then reverses the resulting sequence and converts visible user and assistant messages into Markdown.
+## Development
 
-This produces a transcript of the active conversation branch rather than a dump of the underlying conversation tree.
+Node.js is needed only to run the tests:
 
-## Privacy and security
+```sh
+npm test
+```
 
-- The script runs entirely within your browser.
-- Authentication credentials are not transmitted to third parties.
-- No external libraries or services are used.
-- Conversations are not made publicly accessible.
-- The exported file is stored locally.
+The test suite uses Node's built-in test runner and mocked browser APIs. The exporter itself runs in the browser and has no package dependencies.
 
-Always review JavaScript before executing it in an authenticated browser session.
+## License
 
-## Limitations
-
-- Only the active conversation branch is exported.
-- Images and attachments are represented by placeholders rather than embedded content.
-- Internal citation markers may require additional processing.
-- Some specialised message types are excluded.
-- The export preserves message text but does not reproduce the ChatGPT interface.
-- The script relies on undocumented internal API endpoints and may stop working if OpenAI changes its implementation.
-
-## Use cases
-
-- Archiving individual conversations.
-- Importing conversations into other LLMs.
-- Independent conversation analysis.
-- Research and reproducibility.
-- Version-controlled conversation transcripts.
-- Maintaining a local knowledge base.
-- Sharing conversations without creating public links.
-
-## Disclaimer
-
-This is an unofficial utility and is not affiliated with or endorsed by OpenAI. Compatibility with future versions of ChatGPT is not guaranteed.
+[MIT](LICENSE). This is an unofficial project and is not affiliated with or endorsed by OpenAI.
