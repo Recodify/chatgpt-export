@@ -6,11 +6,10 @@ Export one ChatGPT conversation branch as a Markdown file using a browser bookma
 
 1. Sign in at [chatgpt.com](https://chatgpt.com) and open the conversation you want to export. Its URL should contain `/c/<conversation-id>`.
 2. Choose one method:
-   - **Bookmarklet:** Download and open [bookmarklet.html](bookmarklet.html), then drag its **Export ChatGPT conversation** link to your bookmarks bar. Click that bookmark while viewing the conversation.
+   - **Bookmarklet:** Open [bookmarklet.html](bookmarklet.html), then drag its **Export ChatGPT conversation** link to your bookmarks bar. Click that bookmark while viewing the conversation.
    - **Console:** Open [export.js](export.js), copy the entire file, and paste it into the browser developer tools Console on the conversation page. Press Enter.
 3. Your browser downloads a Markdown file named after the conversation.
 
-The bookmarklet is generated directly from `export.js`; it contains the same code. When changing the exporter, run `npm run build:bookmarklet` and commit the updated HTML. The drag-to-bookmarks page is intended for current Safari, Chrome, Edge, and Firefox. If dragging is unavailable, create a bookmark and paste the link address from that page into its URL field.
 
 Some browsers warn when pasting into the developer console. Read the script before allowing a paste. Run it only on a conversation you are authorized to access.
 
@@ -42,13 +41,10 @@ The endpoints and response format are undocumented and may change. The exporter 
 
 ## Development
 
-Node.js is needed only to run the tests:
 
-```sh
-npm test
-```
+`npm test` - run tests
+`npm run build:bookmarklet` - rebuild bookmarklet html.
 
-The test suite uses Node's built-in test runner and mocked browser APIs. The exporter itself runs in the browser and has no package dependencies.
 
 ## License
 
