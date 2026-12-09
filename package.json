@@ -1,6 +1,7 @@
 {
   "private": true,
   "scripts": {
+    "build:bookmarklet": "node build-bookmarklet.js",
     "test": "node --test"
   }
 }
