@@ -6,7 +6,7 @@ const vm = require("node:vm");
 const script = fs.readFileSync("export.js", "utf8");
 const id = "12345678-1234-1234-1234-123456789abc";
 
-function run({ hostname = "chatgpt.com", pathname = "/c/" + id, token = "test-token", conversation } = {}) {
+function run({ hostname = "chatgpt.com", pathname = "/c/" + id, token = "test-token", conversation, source = script } = {}) {
     const calls = [];
     const downloads = [];
     const revoked = [];
@@ -51,7 +51,15 @@ function run({ hostname = "chatgpt.com", pathname = "/c/" + id, token = "test-to
         setTimeout(callback) { callback(); },
         console: { log() {} }
     };
-    return { promise: vm.runInNewContext(script, context), calls, downloads, revoked, get blob() { return blob; } };
+    return { promise: vm.runInNewContext(source, context), calls, downloads, revoked, get blob() { return blob; } };
+}
+
+function bookmarkletSource(format) {
+    const page = fs.readFileSync("bookmarklet.html", "utf8");
+    const links = [...page.matchAll(/<a href="(javascript:[^"]+)">Export ChatGPT (Markdown|JSON)<\/a>/g)];
+    assert.equal(links.length, 2);
+    const link = links.find(match => match[2].toLowerCase() === format);
+    return decodeURIComponent(link[1].slice("javascript:".length));
 }
 
 test("exports the selected branch and filters non-visible roles", async () => {
@@ -95,4 +103,28 @@ test("rejects cycles in the selected branch", async () => {
     } });
     await assert.rejects(result.promise, /cyclic conversation data/);
     assert.equal(result.downloads.length, 0);
+});
+
+test("JSON bookmarklet preserves the complete response", async () => {
+    const conversation = {
+        title: "Investigation", current_node: "missing", metadata: { source: "api" },
+        mapping: {
+            alternate: { message: { author: { role: "developer" }, content: { parts: ["instruction"] } } },
+            hidden: { message: { author: { role: "assistant" }, metadata: { is_visually_hidden_from_conversation: true } } },
+            tool: { message: { author: { role: "tool" }, content: { parts: ["tool result"] } } }
+        }
+    };
+    const result = run({ conversation, source: bookmarkletSource("json") });
+    await result.promise;
+    assert.equal(result.downloads[0].name, "Investigation.json");
+    assert.equal(result.blob.type, "application/json");
+    assert.deepEqual(JSON.parse(await result.blob.text()), conversation);
+});
+
+test("Markdown bookmarklet uses the selected branch", async () => {
+    const result = run({ source: bookmarkletSource("markdown") });
+    await result.promise;
+    assert.equal(result.downloads[0].name, "Trip_ _notes_.md");
+    assert.equal(result.blob.type, "text/markdown;charset=utf-8");
+    assert.doesNotMatch(await result.blob.text(), /secret/);
 });
