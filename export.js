@@ -12,93 +12,104 @@
         throw new Error("Open a conversation at chatgpt.com/c/... before running this script.");
     }
     const id = match[1];
+    const picker = pickRange ? openRangeDialog() : undefined;
+    if (pickRange && !picker) return;
 
-    const sessionResponse = await fetch("/api/auth/session");
-    if (!sessionResponse.ok) {
-        throw new Error(`Could not read the ChatGPT session (HTTP ${sessionResponse.status}).`);
-    }
-    const session = await sessionResponse.json();
-    if (!session?.accessToken) {
-        throw new Error("No authenticated ChatGPT session found. Sign in and try again.");
-    }
-
-    const response = await fetch(`/backend-api/conversation/${id}`, {
-        headers: { Authorization: `Bearer ${session.accessToken}` }
-    });
-    if (!response.ok) {
-        throw new Error(`Could not load the conversation (HTTP ${response.status}).`);
-    }
-    const conversation = await response.json();
-    let branch;
-    if (format === "markdown" || pickRange || range) {
-        branch = selectedBranch(conversation ?? {});
-    }
-    if (pickRange) {
-        const selection = await chooseRange(branch);
-        if (!selection) return;
-        ({ format, range } = selection);
-    }
-    if (range) {
-        const from = branch.findIndex(([, entry]) => entry.message?.id === range.from);
-        const to = branch.findIndex(([, entry]) => entry.message?.id === range.to);
-        if (from < 0) throw new Error(`Start message ID is absent from the selected branch: ${range.from}`);
-        if (to < 0) throw new Error(`End message ID is absent from the selected branch: ${range.to}`);
-        if (from > to) throw new Error("The start message must come before or match the end message.");
-        branch = branch.slice(from, to + 1);
-    }
-
-    const title = typeof conversation.title === "string"
-        ? conversation.title.replace(/\s+/g, " ").trim() || id
-        : id;
-    let output;
-    if (format === "json") {
-        const exported = range ? {
-            ...conversation,
-            current_node: branch.at(-1)[0],
-            mapping: Object.fromEntries(branch.map(([key, entry], index) => [key, {
-                ...entry,
-                parent: index === 0 ? null : branch[index - 1][0],
-                children: index === branch.length - 1 ? [] : [branch[index + 1][0]]
-            }]))
-        } : conversation;
-        output = JSON.stringify(exported, null, 2);
-    } else {
-        const markdown = branch
-            .map(([, entry]) => entry.message)
-            .filter(message => isVisible(message) && ["text", "multimodal_text"].includes(message.content?.content_type))
-            .map(message => {
-                const role = message.author.role === "user" ? "User" : "Assistant";
-                const body = (message.content.parts || [])
-                    .map(part => typeof part === "string"
-                        ? part
-                        : `[Attachment: ${part?.content_type || "unknown"}]`)
-                    .join("\n");
-                return `## ${role}\n\n${body}`;
-            })
-            .join("\n\n---\n\n");
-        const heading = title.replace(/([\\`*_{}\[\]<>()#+.!|])/g, "\\$1");
-        output = `# ${heading}\n\n${markdown}${markdown ? "\n" : ""}`;
-    }
-    const filename = (title.replace(/[<>:"/\\|?*\x00-\x1F]/g, "_")
-        .replace(/[. ]+$/g, "").slice(0, 120) || id) + (range ? " - range" : "") + (format === "json" ? ".json" : ".md");
-
-    const url = URL.createObjectURL(new Blob([output], {
-        type: format === "json" ? "application/json" : "text/markdown;charset=utf-8"
-    }));
     try {
-        const link = document.createElement("a");
-        link.href = url;
-        link.download = filename;
-        document.body.appendChild(link);
-        try {
-            link.click();
-        } finally {
-            link.remove();
-        }
+        await runExport();
+    } catch (error) {
+        if (!picker || picker.dialog.open) throw error;
     } finally {
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        picker?.dialog.remove();
     }
-    console.log(`Exported: ${title}`);
+
+    async function runExport() {
+        const sessionResponse = await fetch("/api/auth/session");
+        if (!sessionResponse.ok) {
+            throw new Error(`Could not read the ChatGPT session (HTTP ${sessionResponse.status}).`);
+        }
+        const session = await sessionResponse.json();
+        if (!session?.accessToken) {
+            throw new Error("No authenticated ChatGPT session found. Sign in and try again.");
+        }
+
+        const response = await fetch(`/backend-api/conversation/${id}`, {
+            headers: { Authorization: `Bearer ${session.accessToken}` }
+        });
+        if (!response.ok) {
+            throw new Error(`Could not load the conversation (HTTP ${response.status}).`);
+        }
+        const conversation = await response.json();
+        const branch = format !== "json" || range ? selectedBranch(conversation ?? {}) : undefined;
+        const title = typeof conversation.title === "string"
+            ? conversation.title.replace(/\s+/g, " ").trim() || id
+            : id;
+        const basename = title.replace(/[<>:"/\\|?*\x00-\x1F]/g, "_")
+            .replace(/[. ]+$/g, "").slice(0, 120) || id;
+
+        if (pickRange) {
+            if (picker.dialog.open) await chooseRange(branch, picker, exportConversation);
+        } else {
+            exportConversation(format, range);
+        }
+
+        function exportConversation(fileFormat, endpoints) {
+            let entries = branch;
+            if (endpoints) {
+                const from = branch.findIndex(([, entry]) => entry.message?.id === endpoints.from);
+                const to = branch.findIndex(([, entry]) => entry.message?.id === endpoints.to);
+                if (from < 0) throw new Error(`Start message ID is absent from the selected branch: ${endpoints.from}`);
+                if (to < 0) throw new Error(`End message ID is absent from the selected branch: ${endpoints.to}`);
+                if (from > to) throw new Error("The start message must come before or match the end message.");
+                entries = branch.slice(from, to + 1);
+            }
+            const filename = basename + (endpoints ? " - range" : "");
+            if (fileFormat === "markdown") {
+                const markdown = entries
+                    .map(([, entry]) => entry.message)
+                    .filter(isTranscriptMessage)
+                    .map(message => {
+                        const role = message.author.role === "user" ? "User" : "Assistant";
+                        const body = (message.content.parts || [])
+                            .map(part => typeof part === "string" ? part : attachmentLabel(part))
+                            .join("\n");
+                        return `## ${role}\n\n${body}`;
+                    })
+                    .join("\n\n---\n\n");
+                const heading = title.replace(/([\\`*_{}\[\]<>()#+.!|])/g, "\\$1");
+                download(`${filename}.md`, `# ${heading}\n\n${markdown}${markdown ? "\n" : ""}`, "text/markdown;charset=utf-8");
+            } else {
+                const exported = endpoints ? {
+                    ...conversation,
+                    current_node: entries.at(-1)[0],
+                    mapping: Object.fromEntries(entries.map(([key, entry], index) => [key, {
+                        ...entry,
+                        parent: index === 0 ? null : entries[index - 1][0],
+                        children: index === entries.length - 1 ? [] : [entries[index + 1][0]]
+                    }]))
+                } : conversation;
+                download(`${filename}.json`, JSON.stringify(exported, null, 2), "application/json");
+            }
+            console.log(`Exported: ${title}`);
+        }
+    }
+
+    function download(filename, output, type) {
+        const url = URL.createObjectURL(new Blob([output], { type }));
+        try {
+            const link = document.createElement("a");
+            link.href = url;
+            link.download = filename;
+            document.body.appendChild(link);
+            try {
+                link.click();
+            } finally {
+                link.remove();
+            }
+        } finally {
+            setTimeout(() => URL.revokeObjectURL(url), 1000);
+        }
+    }
 
     function selectedBranch({ mapping, current_node: current }) {
         if (!mapping || typeof mapping !== "object" || !current || !Object.hasOwn(mapping, current) || !mapping[current]) {
@@ -116,18 +127,87 @@
         return branch.reverse();
     }
 
-    function isVisible(message) {
+    function isTranscriptMessage(message) {
         return ["user", "assistant"].includes(message?.author?.role) &&
             (!message.recipient || message.recipient === "all") &&
-            !message.metadata?.is_visually_hidden_from_conversation;
+            !message.metadata?.is_visually_hidden_from_conversation &&
+            ["text", "multimodal_text"].includes(message.content?.content_type);
     }
 
-    function chooseRange(branch) {
-        const messages = branch.map(([, entry]) => entry.message)
-            .filter(message => isVisible(message) && typeof message.id === "string" && message.id.trim());
-        if (!messages.length) throw new Error("The selected branch has no messages to pick from.");
+    function attachmentLabel(part) {
+        return `[Attachment: ${part?.content_type || "unknown"}]`;
+    }
+
+    function nearbyMessages() {
+        const { clientWidth: width, clientHeight: height } = document.documentElement;
+        const messageSelector = "[data-message-id]";
+        const ids = new Set();
+        const snippets = new Set();
+        const seenTurns = new Set();
+        let scrollAnchor;
+        // Hit-test near the viewport center without measuring every message in the DOM.
+        for (const row of [0.5, 0.35, 0.65, 0.2, 0.8]) {
+            for (const column of [0.6, 0.45, 0.75, 0.3, 0.88]) {
+                for (const element of document.elementsFromPoint(width * column, height * row)) {
+                    const message = element.closest(messageSelector);
+                    if (message) ids.add(message.getAttribute("data-message-id"));
+                    const turn = element.closest('[data-testid^="conversation-turn-"], [data-turn-id]');
+                    if (turn || message || element.closest("main, [role=main]")) {
+                        const block = element.closest("p, li, pre, td, blockquote, h1, h2, h3, h4") ?? message;
+                        if (block && snippets.size < 8) {
+                            const text = normalizeText((block.textContent ?? "").trim().slice(0, 120));
+                            if (text.length >= 18) snippets.add(text);
+                        }
+                        scrollAnchor ??= element;
+                    }
+                    if (!turn || seenTurns.has(turn)) continue;
+                    seenTurns.add(turn);
+                    ids.add(turn.getAttribute("data-turn-id"));
+                    for (const candidate of turn.querySelectorAll(messageSelector)) {
+                        ids.add(candidate.getAttribute("data-message-id"));
+                    }
+                }
+            }
+        }
+        const scrollFraction = getScrollFraction(scrollAnchor) ?? getScrollFraction(document.scrollingElement);
+        return { ids, snippets, scrollFraction };
+    }
+
+    function getScrollFraction(element) {
+        for (let current = element; current; current = current.parentElement) {
+            const max = current.scrollHeight - current.clientHeight;
+            if (current.scrollTop > 0 && max > 0 && current.clientHeight >= document.documentElement.clientHeight / 2) {
+                return Math.min(1, current.scrollTop / max);
+            }
+        }
+    }
+
+    function normalizeText(text) {
+        return text.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "");
+    }
+
+    function nearbyMessageIndex(messages, { ids, snippets, scrollFraction }) {
+        for (const id of ids) {
+            const index = messages.findIndex(message => message.id === id);
+            if (index >= 0) return index;
+        }
+        if (snippets.size) {
+            const texts = messages.map(message => {
+                const parts = message.content?.parts;
+                return Array.isArray(parts) ? normalizeText(parts.filter(part => typeof part === "string").join(" ")) : "";
+            });
+            for (const snippet of snippets) {
+                const first = texts.findIndex(text => text.includes(snippet));
+                if (first >= 0 && first === texts.findLastIndex(text => text.includes(snippet))) return first;
+            }
+        }
+        return scrollFraction === undefined ? -1 : Math.round(scrollFraction * (messages.length - 1));
+    }
+
+    function openRangeDialog() {
         const dialogId = "chatgpt-export-range-dialog";
         if (document.getElementById(dialogId)) return;
+        const nearby = nearbyMessages();
 
         const dialog = document.createElement("dialog");
         dialog.id = dialogId;
@@ -155,26 +235,37 @@
             background: "ButtonFace", color: "ButtonText", border: "1px solid GrayText",
             borderRadius: "0.25rem", padding: "0.375rem 0.5rem"
         };
+        const close = document.createElement("button");
+        close.type = "button";
+        close.textContent = "Close";
+        Object.assign(close.style, controlStyle, { justifySelf: "end" });
+        close.addEventListener("click", () => dialog.close());
+        const loading = document.createElement("p");
+        loading.setAttribute("role", "status");
+        loading.textContent = "Loading conversation…";
+        form.append(loading, close);
+        dialog.addEventListener("close", () => dialog.remove(), { once: true });
+        document.body.append(dialog);
+        dialog.showModal();
+        return { dialog, form, close, controlStyle, nearby };
+    }
+
+    function chooseRange(branch, { dialog, form, close, controlStyle, nearby }, exportRange) {
+        const messages = branch.map(([, entry]) => entry.message)
+            .filter(message => isTranscriptMessage(message) && typeof message.id === "string" && message.id.trim());
+        if (!messages.length) throw new Error("The selected branch has no messages to pick from.");
+        form.replaceChildren();
         const pageSize = 12;
         const pageCount = Math.ceil(messages.length / pageSize);
-        const first = addEndpoint("First message", 1);
-        const last = addEndpoint("Last message", pageCount);
-        const fileFormat = addSelect("Format", [["markdown", "Markdown"], ["json", "JSON"]]);
-        fileFormat.required = true;
+        const index = nearbyMessageIndex(messages, nearby);
+        const nearbyPage = index >= 0 ? Math.floor(index / pageSize) + 1 : undefined;
+        const first = addEndpoint("First message", nearbyPage ?? 1);
+        const last = addEndpoint("Last message", nearbyPage ?? pageCount);
         const actions = document.createElement("div");
-        Object.assign(actions.style, { display: "flex", justifyContent: "flex-end", gap: "0.75rem" });
-        const cancel = document.createElement("button");
-        cancel.type = "button";
-        cancel.textContent = "Cancel";
-        const submit = document.createElement("button");
-        submit.type = "submit";
-        submit.textContent = "Download";
-        Object.assign(cancel.style, controlStyle);
-        Object.assign(submit.style, controlStyle);
-        actions.append(cancel, submit);
+        Object.assign(actions.style, { display: "flex", justifyContent: "flex-end", flexWrap: "wrap", gap: "0.75rem" });
+        actions.append(downloadButton("Markdown", "markdown"), downloadButton("JSON", "json"), close);
         form.append(actions);
 
-        let selection;
         const clearError = () => {
             first.select.setCustomValidity("");
             last.select.setCustomValidity("");
@@ -191,22 +282,32 @@
                 showError(last.select, "Choose the same message as the start or a later message.");
                 return;
             }
-            selection = { format: fileFormat.value, range: { from: messages[from].id, to: messages[to].id } };
-            dialog.close();
+            try {
+                exportRange(event.submitter?.value ?? "markdown", { from: messages[from].id, to: messages[to].id });
+            } catch (error) {
+                alert(error.message);
+            }
         });
-        cancel.addEventListener("click", () => dialog.close());
-
         return new Promise(resolve => {
-            dialog.addEventListener("close", () => {
-                dialog.remove();
-                resolve(selection);
-            }, { once: true });
-            document.body.append(dialog);
-            dialog.showModal();
+            dialog.addEventListener("close", () => resolve(), { once: true });
         });
+
+        function downloadButton(label, fileFormat) {
+            const button = document.createElement("button");
+            button.type = "submit";
+            button.value = fileFormat;
+            button.textContent = `Download ${label}`;
+            Object.assign(button.style, controlStyle);
+            return button;
+        }
 
         function addEndpoint(labelText, initialPage) {
-            const select = addSelect(labelText, []);
+            const label = document.createElement("label");
+            label.textContent = labelText;
+            const select = document.createElement("select");
+            Object.assign(select.style, controlStyle, { appearance: "auto", display: "block", width: "100%" });
+            label.append(select);
+            form.append(label);
             let page = initialPage;
             let index = -1;
             select.addEventListener("change", () => { index = Number(select.value); });
@@ -281,11 +382,16 @@
             const role = message.author.role === "user" ? "User" : "Assistant";
             const parts = message.content?.parts;
             const text = Array.isArray(parts) ? parts.find(part => typeof part === "string" && part.length) : "";
-            const preview = text?.slice(0, 180).replace(/\s+/g, " ").trim() || "[No text preview]";
-            const summary = preview.length > 90 || text?.length > 180 ? `${preview.slice(0, 90)}…` : preview;
+            const preview = text?.slice(0, 180).replace(/\s+/g, " ").trim();
+            let summary = preview;
+            if (preview) {
+                if (preview.length > 90 || text.length > 180) summary = `${preview.slice(0, 90)}…`;
+            } else {
+                const attachment = Array.isArray(parts) && parts.find(part => part && typeof part === "object");
+                summary = attachment ? attachmentLabel(attachment) : "[Empty message]";
+            }
             return `${index + 1}. ${role} · ${summary}`;
         }
-
         function showError(select, message) {
             select.setCustomValidity(message);
             select.reportValidity();
@@ -298,15 +404,5 @@
             return node;
         }
 
-        function addSelect(labelText, choices) {
-            const label = document.createElement("label");
-            label.textContent = labelText;
-            const select = document.createElement("select");
-            Object.assign(select.style, controlStyle, { appearance: "auto", display: "block", width: "100%" });
-            select.append(...choices.map(([value, text]) => option(value, text)));
-            label.append(select);
-            form.append(label);
-            return select;
-        }
     }
 })();

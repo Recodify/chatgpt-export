@@ -7,7 +7,7 @@ const script = fs.readFileSync("export.js", "utf8");
 const id = "12345678-1234-1234-1234-123456789abc";
 
 function run({ hostname = "chatgpt.com", pathname = "/c/" + id, token = "test-token", conversation, source = script,
-    pickerDocument, alert } = {}) {
+    pickerDocument, alert, networkReady } = {}) {
     const calls = [];
     const downloads = [];
     const revoked = [];
@@ -38,6 +38,7 @@ function run({ hostname = "chatgpt.com", pathname = "/c/" + id, token = "test-to
         location: { hostname, pathname },
         fetch: async (url, options) => {
             calls.push({ url, options });
+            if (networkReady) await networkReady;
             return { ok: true, json: async () => url === "/api/auth/session" ? { accessToken: token } : data };
         },
         Blob,
@@ -208,7 +209,11 @@ test("range export rejects missing, off-branch, and reversed endpoints before do
     }
 });
 
-function runPicker(conversation = branchedConversation()) {
+function runPicker(conversation = branchedConversation(), { nearbyId, nearbyText, scrollTop, networkReady } = {}) {
+    let showDialog;
+    let showPicker;
+    const dialogOpen = new Promise(resolve => { showDialog = resolve; });
+    const dialogReady = new Promise(resolve => { showPicker = resolve; });
     class Element extends EventTarget {
         style = {};
         children = [];
@@ -221,53 +226,87 @@ function runPicker(conversation = branchedConversation()) {
             else this.inputValue = value;
         }
         append(...children) { this.children.push(...children); }
-        replaceChildren(...children) { this.children = children; }
+        replaceChildren(...children) {
+            this.children = children;
+            if (this.tag === "form") showPicker();
+        }
         setAttribute() {}
-        showModal() {}
+        showModal() { this.open = true; }
         setCustomValidity(message) { this.validationMessage = message; }
         reportValidity() {}
-        close() { this.dispatchEvent(new Event("close")); }
+        close() { this.open = false; this.dispatchEvent(new Event("close")); }
         remove() { this.removed = true; }
     }
-    let showDialog;
-    const dialogReady = new Promise(resolve => { showDialog = resolve; });
     const result = run({
         conversation,
+        networkReady,
         source: bookmarkletSource("range"),
         pickerDocument: {
+            documentElement: { clientWidth: 1000, clientHeight: 800 },
+            scrollingElement: { scrollTop, clientHeight: 800, scrollHeight: 1800 },
+            elementsFromPoint(x, y) {
+                if ((!nearbyId && !nearbyText) || x !== 600 || y !== 400) return [];
+                return [{
+                    textContent: nearbyText,
+                    closest(selector) {
+                        if (selector === "[data-message-id]" && nearbyId) return this;
+                        if (nearbyText && (selector.startsWith("main,") || selector.startsWith("p,"))) return this;
+                        return null;
+                    },
+                    getAttribute() { return nearbyId; }
+                }];
+            },
             getElementById() { return null; },
             createElement(tag) { return new Element(tag); },
             body: { append: showDialog, appendChild() {} }
         },
         alert: assert.fail
     });
-    return { result, ready: Promise.race([dialogReady, result.promise]) };
+    return { result, opened: dialogOpen, ready: Promise.race([dialogReady.then(() => dialogOpen), result.promise]) };
 }
 
-test("the range bookmarklet lets users pick visible messages and a file format", async () => {
-    const { result, ready } = runPicker();
+function submitWith(form, button) {
+    const event = new Event("submit", { cancelable: true });
+    event.submitter = button;
+    form.dispatchEvent(event);
+}
+
+test("the range bookmarklet downloads each format without closing or losing the range", async () => {
+    const conversation = branchedConversation();
+    conversation.mapping.tool.message.author.role = "assistant";
+    conversation.mapping.tool.message.content = { content_type: "thoughts" };
+    conversation.mapping.tail.message.content = { content_type: "multimodal_text", parts: [{ content_type: "image_asset_pointer" }] };
+    const { result, ready } = runPicker(conversation);
     const dialog = await ready;
     const [, form] = dialog.children;
-    const [first, last, format] = form.children.map(label => label.children[0]);
+    const [first, last] = form.children.map(label => label.children[0]);
+    const [markdown, json, close] = form.children.at(-1).children;
     assert.deepEqual(first.children.map(option => option.value), ["-1", "0", "1", "2", "3"]);
     assert.match(first.children[2].textContent, /User · First message/);
+    assert.match(first.children.at(-1).textContent, /Attachment: image_asset_pointer/);
     first.value = "2";
     last.value = "1";
     first.dispatchEvent(new Event("change"));
     last.dispatchEvent(new Event("change"));
-    form.dispatchEvent(new Event("submit"));
+    submitWith(form, json);
     assert.match(last.validationMessage, /same message.*or a later message/);
     assert.equal(result.downloads.length, 0);
     first.value = "1";
     last.value = "2";
     first.dispatchEvent(new Event("change"));
     last.dispatchEvent(new Event("change"));
-    format.selectedIndex = 1;
-    form.dispatchEvent(new Event("submit"));
+    submitWith(form, markdown);
+    assert.equal(result.downloads[0].name, "Investigation - range.md");
+    assert.match(await result.blob.text(), /First message[\s\S]*Last message/);
+    assert.equal(dialog.removed, undefined);
+    assert.equal(first.value, "1");
+    assert.equal(last.value, "2");
+    submitWith(form, json);
+    assert.equal(result.downloads[1].name, "Investigation - range.json");
+    assert.deepEqual(Object.keys(JSON.parse(await result.blob.text()).mapping), ["start", "tool", "hidden", "end"]);
+    close.dispatchEvent(new Event("click"));
     await result.promise;
     assert.equal(dialog.removed, true);
-    assert.equal(result.downloads[0].name, "Investigation - range.json");
-    assert.deepEqual(Object.keys(JSON.parse(await result.blob.text()).mapping), ["start", "tool", "hidden", "end"]);
 });
 
 test("long chats render one page per endpoint and preserve selections across page jumps", async () => {
@@ -280,16 +319,19 @@ test("long chats render one page per endpoint and preserve selections across pag
             content: { content_type: "text", parts: [`Message ${index + 1}`] }
         }
     }]));
-    const { result, ready } = runPicker({ title: "Long chat", mapping, current_node: String(length - 1) });
+    const { result, ready } = runPicker({ title: "Long chat", mapping, current_node: String(length - 1) }, { nearbyId: "message-100" });
     const [, form] = (await ready).children;
-    const [firstLabel, firstPager, lastLabel, lastPager, formatLabel] = form.children;
+    const [firstLabel, firstPager, lastLabel, lastPager, actions] = form.children;
     const [first] = firstLabel.children;
     const [last] = lastLabel.children;
     const [, firstPageLabel, next] = firstPager.children;
-    const [previous] = lastPager.children;
+    const [, lastPageLabel] = lastPager.children;
     const [firstPage] = firstPageLabel.children;
+    const [lastPage] = lastPageLabel.children;
     assert.equal(first.children.length, 13);
-    assert.equal(last.children.at(-1).value, "1999");
+    assert.equal(firstPage.value, "9");
+    assert.equal(lastPage.value, "9");
+    assert.equal(last.children[5].value, "100");
 
     firstPage.value = "166";
     firstPage.dispatchEvent(new Event("change"));
@@ -302,24 +344,62 @@ test("long chats render one page per endpoint and preserve selections across pag
     assert.equal(first.value, "1981");
     assert.ok(first.children.length <= 14);
 
-    previous.dispatchEvent(new Event("click"));
+    lastPage.value = "166";
+    lastPage.dispatchEvent(new Event("change"));
     assert.equal(last.children[1].value, "1980");
     last.value = "1982";
     last.dispatchEvent(new Event("change"));
-    formatLabel.children[0].value = "json";
-    form.dispatchEvent(new Event("submit"));
+    const [, json, close] = actions.children;
+    submitWith(form, json);
+    close.dispatchEvent(new Event("click"));
     await result.promise;
     const exported = JSON.parse(await result.blob.text());
     assert.deepEqual(Object.keys(exported.mapping), ["1981", "1982"]);
 });
 
-test("cancelling the range picker closes it without a download", async () => {
+test("closing the range picker before selecting a range starts no download", async () => {
     const { result, ready } = runPicker();
     const dialog = await ready;
     const [, form] = dialog.children;
-    const [cancel] = form.children.at(-1).children;
-    cancel.dispatchEvent(new Event("click"));
+    const close = form.children.at(-1).children.at(-1);
+    close.dispatchEvent(new Event("click"));
     await result.promise;
     assert.equal(dialog.removed, true);
     assert.equal(result.downloads.length, 0);
+});
+
+test("the loading dialog opens before fetch completes and falls back from an unknown ID to visible text", async () => {
+    const mapping = Object.fromEntries(Array.from({ length: 36 }, (_, index) => [String(index), {
+        parent: index ? String(index - 1) : null,
+        message: {
+            id: `message-${index}`,
+            author: { role: "assistant" },
+            content: { content_type: "text", parts: [`## Message ${index}.\n\nThis is the **visible paragraph number ${index}** in the conversation.`] }
+        }
+    }]));
+    const conversation = { title: "Long chat", mapping, current_node: "35" };
+    let finishRequest;
+    const networkReady = new Promise(resolve => { finishRequest = resolve; });
+    const { result, opened, ready } = runPicker(conversation, {
+        nearbyId: "unmatched-id", nearbyText: "This is the visible paragraph number 25 in the conversation.",
+        scrollTop: 250, networkReady
+    });
+    const dialog = await opened;
+    const [, form] = dialog.children;
+    assert.equal(dialog.open, true);
+    assert.equal(form.children[0].textContent, "Loading conversation…");
+    assert.equal(result.calls.length, 1);
+    finishRequest();
+    assert.equal(await ready, dialog);
+    assert.equal(form.children[1].children[1].children[0].value, "3");
+    assert.equal(form.children[3].children[1].children[0].value, "3");
+    form.children.at(-1).children.at(-1).dispatchEvent(new Event("click"));
+    await result.promise;
+
+    const estimate = runPicker(conversation, { scrollTop: 500 });
+    const [, estimateForm] = (await estimate.ready).children;
+    assert.equal(estimateForm.children[1].children[1].children[0].value, "2");
+    assert.equal(estimateForm.children[3].children[1].children[0].value, "2");
+    estimateForm.children.at(-1).children.at(-1).dispatchEvent(new Event("click"));
+    await estimate.result.promise;
 });

@@ -16,9 +16,17 @@ Some browsers warn when pasting into the developer console. Read the script befo
 ## Export a message range
 
 Drag **Export ChatGPT Range** from [bookmarklet.html](bookmarklet.html) to your bookmarks bar. Open the conversation
-and click the bookmark. Choose the first and last messages by their text previews, select Markdown or JSON, and click
-**Download**. Long chats show 12 messages per page in each picker. Use **Previous**, **Next**, or enter a page number
-to browse. Your selections stay selected when you change pages. Select the same message twice for a single-message range.
+and click the bookmark. The dialog opens with a loading indicator while it fetches the conversation. Both pickers
+start near your scroll position using a visible message or an estimate from the scroll position. You can use your
+browser's Find feature to scroll to a message before opening the picker.
+
+Choose the first and last messages by their previews. Use **Download Markdown** and **Download JSON** to save either
+or both files, then click **Close**. The picker keeps the range selected between downloads. Long chats show 12 messages
+per page in each picker. Use **Previous**, **Next**, or enter a page number to browse without losing your selections.
+Select the same message twice for a single-message range.
+
+The picker shows transcript messages and attachment previews. Reasoning entries remain available in JSON when they
+fall inside the selected range.
 
 To use message IDs directly, replace the final `})();` in [export.js](export.js) before pasting it into the console.
 Use the values of `message.id` from the conversation JSON for `from` and `to`.
